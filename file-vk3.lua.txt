@@ -1,0 +1,1625 @@
+--[[
+    ╔════════════════════════════════════════════════════════════╗
+    ║   PROJECT: WARCORE v1.3.0 (GAMEPAD / CONTROLLER EDITION)   ║
+    ║   STUDIO: WARCORE LABS                                     ║
+    ║------------------------------------------------------------║
+    ║   LEAD DEVELOPER: ENZO CAVALCANTI                          ║
+    ║   MOD: SUPORTE TOTAL A CONTROLE (L2 MIRA / DPAD TOGGLES)   ║
+    ╚════════════════════════════════════════════════════════════╝
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Camera = workspace.CurrentCamera
+local Player = Players.LocalPlayer
+local Lighting = game:GetService("Lighting")
+local CoreGui = game:GetService("CoreGui")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
+local GuiService = game:GetService("GuiService")
+
+--// =============================================
+--// CONFIGURAÇÃO GLOBAL
+--// =============================================
+getgenv().SystemConfig = {
+    -- Combate
+    MiraAtiva = false,
+    FovRadius = 500,
+    Smoothness = 0.35,
+    TeamCheck = true,
+
+    -- Gamepad
+    GamepadAim = true,             -- L2 segura a mira
+    GamepadAimSmoothness = 0.45,   -- suavidade própria do controle
+    GamepadSink = true,            -- bloqueia o input dos toggles pro jogo
+    HudVisible = true,             -- HUD de atalhos
+
+    -- Visual / Raio-X
+    HighlightEnabled = false,
+    HlDepthMode = "AlwaysOnTop",
+    HlFillTransparency = 0.5,
+    HlEnemyColor = Color3.fromRGB(255, 0, 0),
+    DotEnabled = false,
+    DotShape = "●",
+    LineEnabled = false,
+    LineColor = Color3.fromRGB(0, 255, 255),
+    LineThickness = 1.5,
+
+    -- Micro-HUD
+    MicroHpEnabled = false,
+    MicroDistEnabled = false,
+    MicroTextSize = 8,
+    MicroWidth = 35,
+    DistColor = Color3.fromRGB(255, 255, 255),
+
+    -- Iluminação
+    FullBright = false,
+    NoShadows = false,
+    ClarezaMod = false,
+
+    -- Monitor
+    ShowFPS = false,
+    ShowPlayers = false,
+
+    -- Movimento
+    FlyEnabled = false,
+    FlySpeed = 50,
+    FlyInfinite = false,
+    SpeedEnabled = false,
+    SpeedValue = 50,
+    JumpEnabled = false,
+    JumpPower = 100,
+    InfiniteJump = false,
+}
+
+local S = getgenv().SystemConfig
+
+--// =============================================
+--// VARIÁVEIS AUXILIARES
+--// =============================================
+local NoClipAtivo = false
+local isTeleportOpen = false
+local NoClipConnection = nil
+local flyVelocity = nil
+local flyConnection = nil
+local OriginalWalkSpeed = 16
+local OriginalJumpPower = 50
+local UI_Refs = {}
+local RayfieldGui = nil
+local aimL2Held = false
+
+local OriginalSettings = {
+    Ambient = Lighting.Ambient,
+    Brightness = Lighting.Brightness,
+    ClockTime = Lighting.ClockTime,
+    FogEnd = Lighting.FogEnd,
+    OutdoorAmbient = Lighting.OutdoorAmbient,
+    GlobalShadows = Lighting.GlobalShadows,
+    Exposure = Lighting.ExposureCompensation,
+}
+
+--// =============================================
+--// INTERFACE: TAGS E BOTÃO FLUTUANTE
+--// =============================================
+local ScreenGui = Instance.new("ScreenGui", CoreGui)
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.ResetOnSpawn = false
+
+local TagContainer = Instance.new("Frame", ScreenGui)
+TagContainer.Size = UDim2.new(0, 60, 0, 50)
+TagContainer.Position = UDim2.new(0, 5, 0, 45)
+TagContainer.BackgroundTransparency = 1
+local UIList = Instance.new("UIListLayout", TagContainer)
+UIList.Padding = UDim.new(0, 3)
+
+local function CreateTag(color)
+    local f = Instance.new("Frame", TagContainer)
+    f.Size = UDim2.new(0, 75, 0, 18)
+    f.BackgroundColor3 = Color3.fromRGB(15, 18, 28)
+    f.BackgroundTransparency = 0.2
+    f.Visible = false
+    Instance.new("UICorner", f).CornerRadius = UDim.new(0, 5)
+    local stroke = Instance.new("UIStroke", f)
+    stroke.Thickness = 1
+    stroke.Color = color
+    stroke.Transparency = 0.4
+    local l = Instance.new("TextLabel", f)
+    l.Size = UDim2.new(1, 0, 1, 0)
+    l.BackgroundTransparency = 1
+    l.TextColor3 = Color3.fromRGB(255, 255, 255)
+    l.TextSize = 10
+    l.Font = Enum.Font.GothamBold
+    return f, l
+end
+
+local fpsF, fpsL = CreateTag(Color3.fromRGB(0, 240, 255))
+local countF, countL = CreateTag(Color3.fromRGB(255, 0, 120))
+
+local FloatingBtn = Instance.new("TextButton", ScreenGui)
+FloatingBtn.Visible = false
+FloatingBtn.Size = UDim2.new(0, 70, 0, 38)
+FloatingBtn.Position = UDim2.new(0.1, 0, 0.5, 0)
+FloatingBtn.BackgroundColor3 = Color3.fromRGB(11, 14, 24)
+FloatingBtn.Text = "⚡ OFF"
+FloatingBtn.TextColor3 = Color3.fromRGB(130, 140, 160)
+FloatingBtn.Font = Enum.Font.GothamBold
+FloatingBtn.TextSize = 13
+FloatingBtn.Draggable = true
+FloatingBtn.Active = true
+FloatingBtn.AutoButtonColor = false
+FloatingBtn.ZIndex = 20
+
+local BtnCorner = Instance.new("UICorner", FloatingBtn)
+BtnCorner.CornerRadius = UDim.new(0, 10)
+local Stroke = Instance.new("UIStroke", FloatingBtn)
+Stroke.Thickness = 2
+Stroke.Color = Color3.fromRGB(35, 42, 65)
+
+local function UpdateBtnVisual(active)
+    if active then
+        TweenService:Create(FloatingBtn, TweenInfo.new(0.25), {BackgroundColor3 = Color3.fromRGB(16, 28, 48)}):Play()
+        TweenService:Create(Stroke, TweenInfo.new(0.25), {Color = Color3.fromRGB(0, 240, 255)}):Play()
+        FloatingBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        FloatingBtn.Text = "⚡ ON"
+    else
+        TweenService:Create(FloatingBtn, TweenInfo.new(0.25), {BackgroundColor3 = Color3.fromRGB(11, 14, 24)}):Play()
+        TweenService:Create(Stroke, TweenInfo.new(0.25), {Color = Color3.fromRGB(35, 42, 65)}):Play()
+        FloatingBtn.TextColor3 = Color3.fromRGB(130, 140, 160)
+        FloatingBtn.Text = "⚡ OFF"
+    end
+end
+
+FloatingBtn.MouseButton1Click:Connect(function()
+    S.MiraAtiva = not S.MiraAtiva
+    UpdateBtnVisual(S.MiraAtiva)
+end)
+
+--// =============================================
+--// HUD DE ATALHOS DO CONTROLE
+--// =============================================
+local CtrlHud = Instance.new("Frame", ScreenGui)
+CtrlHud.Size = UDim2.new(0, 250, 0, 250)
+CtrlHud.Position = UDim2.new(1, -262, 0, 90)
+CtrlHud.BackgroundColor3 = Color3.fromRGB(10, 13, 22)
+CtrlHud.BackgroundTransparency = 0.15
+CtrlHud.BorderSizePixel = 0
+CtrlHud.Visible = false
+CtrlHud.ZIndex = 15
+Instance.new("UICorner", CtrlHud).CornerRadius = UDim.new(0, 12)
+local hudStroke = Instance.new("UIStroke", CtrlHud)
+hudStroke.Thickness = 1.5
+hudStroke.Color = Color3.fromRGB(0, 240, 255)
+hudStroke.Transparency = 0.5
+
+local hudTitle = Instance.new("TextLabel", CtrlHud)
+hudTitle.Size = UDim2.new(1, -12, 0, 28)
+hudTitle.Position = UDim2.new(0, 6, 0, 4)
+hudTitle.BackgroundTransparency = 1
+hudTitle.Text = "🎮 ATALHOS DO CONTROLE"
+hudTitle.TextColor3 = Color3.fromRGB(0, 240, 255)
+hudTitle.Font = Enum.Font.GothamBold
+hudTitle.TextSize = 13
+
+local hudList = Instance.new("TextLabel", CtrlHud)
+hudList.Size = UDim2.new(1, -12, 1, -38)
+hudList.Position = UDim2.new(0, 6, 0, 34)
+hudList.BackgroundTransparency = 1
+hudList.TextColor3 = Color3.fromRGB(225, 235, 245)
+hudList.Font = Enum.Font.Code
+hudList.TextSize = 12
+hudList.TextXAlignment = Enum.TextXAlignment.Left
+hudList.TextYAlignment = Enum.TextYAlignment.Top
+hudList.Text = table.concat({
+    "L2 (LT) .. segurar mira",
+    "Y ........ abrir/fechar menu",
+    "X ........ raio-X on/off",
+    "B ........ fly on/off",
+    "D-Pad ↑ .. ponto na cabeça",
+    "D-Pad ↓ .. linha de mira",
+    "D-Pad ← .. ciclo Micro-HUD",
+    "D-Pad → .. LIGAR/DESLIGAR TUDO",
+    "L3 ....... no-clip",
+    "R3 ....... fullbright",
+    "L1 ....... speed on/off",
+    "Start .... menu de teleporte",
+    "Select ... este HUD",
+}, "\n")
+
+local function setHud(state)
+    S.HudVisible = state
+    CtrlHud.Visible = state
+end
+
+--// =============================================
+--// FUNÇÕES AUXILIARES
+--// =============================================
+local function getTarget(fovOverride)
+    local closest, shortest = nil, fovOverride or S.FovRadius
+    local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= Player and p.Character then
+            local head = p.Character:FindFirstChild("Head")
+            local hum = p.Character:FindFirstChildOfClass("Humanoid")
+            if head and hum and hum.Health > 0 then
+                local isTeam = (p.Team == Player.Team and Player.Team ~= nil)
+                if not (isTeam and S.TeamCheck) then
+                    local pos, vis = Camera:WorldToViewportPoint(head.Position)
+                    if vis and pos.Z > 0 then
+                        local dist = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                        if dist < shortest then
+                            shortest = dist
+                            closest = head
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return closest
+end
+
+local function IsBehindWall(targetPart)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterDescendantsInstances = {Player.Character, targetPart.Parent}
+    rayParams.FilterType = Enum.RaycastFilterType.Blacklist
+    local result = workspace:Raycast(Camera.CFrame.Position, (targetPart.Position - Camera.CFrame.Position), rayParams)
+    return result ~= nil
+end
+
+local function CreateMicroDisplay(char, playerName)
+    local root = char:WaitForChild("HumanoidRootPart", 5)
+    if not root then return nil end
+
+    local billboard = root:FindFirstChild("Aguia_MicroHUD")
+    if not billboard then
+        billboard = Instance.new("BillboardGui", root)
+        billboard.Name = "Aguia_MicroHUD"
+        billboard.AlwaysOnTop = true
+        billboard.ExtentsOffset = Vector3.new(0, -3.7, 0)
+
+        local bgBar = Instance.new("Frame", billboard)
+        bgBar.Name = "BackgroundBar"
+        bgBar.Size = UDim2.new(1, 0, 0, 2)
+        bgBar.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+        bgBar.BorderSizePixel = 0
+
+        local mainBar = Instance.new("Frame", bgBar)
+        mainBar.Name = "MainBar"
+        mainBar.Size = UDim2.new(1, 0, 1, 0)
+        mainBar.BorderSizePixel = 0
+
+        local label = Instance.new("TextLabel", billboard)
+        label.Name = "DistLabel"
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.GothamBold
+        label.TextStrokeTransparency = 0.4
+        label.TextXAlignment = Enum.TextXAlignment.Center
+    end
+
+    local textWidth = math.max(S.MicroWidth, 60)
+    billboard.Size = UDim2.new(0, textWidth, 0, S.MicroTextSize + 8)
+    billboard.DistLabel.Size = UDim2.new(1, 0, 0, S.MicroTextSize + 4)
+    billboard.DistLabel.TextSize = S.MicroTextSize
+    billboard.DistLabel.Position = UDim2.new(0, 0, 0, 2)
+
+    return billboard
+end
+
+local function getDepthMode()
+    local mode = S.HlDepthMode
+    if mode == "AlwaysOnTop" then
+        return Enum.HighlightDepthMode.AlwaysOnTop
+    elseif mode == "Occluded" then
+        return Enum.HighlightDepthMode.Occluded
+    else
+        return Enum.HighlightDepthMode.AlwaysOnTop
+    end
+end
+
+--// =============================================
+--// RAYFIELD – INTERFACE PRINCIPAL
+--// =============================================
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+local Window = Rayfield:CreateWindow({
+    Name = "👑 WARCORE v1.3.0",
+    LoadingTitle = "WARCORE está iniciando meu rei...",
+    LoadingSubtitle = "WARCORE LABS · CONTROLLER PROTOCOL",
+    ConfigurationSaving = { Enabled = false },
+    Theme = "Custom"
+})
+Window.BackgroundColor = Color3.fromRGB(11, 13, 23)
+
+local CombatTab = Window:CreateTab("🔫 Combate", 10734950020)
+local VisualTab = Window:CreateTab("👁️ Visual", 10734951477)
+local RxTab = Window:CreateTab("🛸 Opções RX", 10734951477)
+local LightTab = Window:CreateTab("💡 Iluminação", 10734951477)
+local MovimentTab = Window:CreateTab("🧱 Movimento", 4483362458)
+local TeleportTab = Window:CreateTab("📍 Teleporte", 10734951477)
+local StatusTab = Window:CreateTab("📊 Monitor", 4483362458)
+local PadTab = Window:CreateTab("🎮 Controle", 4483362458)
+
+--// ----- ABA COMBATE -----
+UI_Refs.Aim = CombatTab:CreateToggle({
+    Name = "Ativar Mira Assistida",
+    CurrentValue = false,
+    Callback = function(v)
+        S.MiraAtiva = v
+        FloatingBtn.Visible = (v or S.GamepadAim)
+        UpdateBtnVisual(v)
+    end
+})
+CombatTab:CreateSlider({
+    Name = "Campo de Busca (FOV)",
+    Range = {50, 1200},
+    Increment = 10,
+    CurrentValue = 500,
+    Callback = function(v) S.FovRadius = v end
+})
+CombatTab:CreateSlider({
+    Name = "Suavidade (mouse)",
+    Range = {0.1, 1},
+    Increment = 0.05,
+    CurrentValue = 0.35,
+    Callback = function(v) S.Smoothness = v end
+})
+CombatTab:CreateToggle({
+    Name = "Ignorar Time",
+    CurrentValue = true,
+    Callback = function(v) S.TeamCheck = v end
+})
+
+--// ----- ABA VISUAL -----
+VisualTab:CreateSection("Elementos de Rastreamento")
+UI_Refs.Highlight = VisualTab:CreateToggle({
+    Name = "Ativar Scanner Raio-X (RX)",
+    CurrentValue = false,
+    Callback = function(v) S.HighlightEnabled = v end
+})
+UI_Refs.Dot = VisualTab:CreateToggle({
+    Name = "Fixar Ponto na Cabeça",
+    CurrentValue = false,
+    Callback = function(v) S.DotEnabled = v end
+})
+UI_Refs.Line = VisualTab:CreateToggle({
+    Name = "Linha de Mira (trajeto)",
+    CurrentValue = false,
+    Callback = function(v) S.LineEnabled = v end
+})
+UI_Refs.Hud = VisualTab:CreateToggle({
+    Name = "Micro-HUD: Vida nos Pés",
+    CurrentValue = false,
+    Callback = function(v) S.MicroHpEnabled = v end
+})
+UI_Refs.HudDist = VisualTab:CreateToggle({
+    Name = "Micro-HUD: Distância + Nome",
+    CurrentValue = false,
+    Callback = function(v) S.MicroDistEnabled = v end
+})
+
+VisualTab:CreateSection("Ajuste de Escala (Tamanho)")
+VisualTab:CreateSlider({
+    Name = "Tamanho do Texto (Distância)",
+    Range = {6, 24},
+    Increment = 1,
+    CurrentValue = 8,
+    Callback = function(v) S.MicroTextSize = v end
+})
+VisualTab:CreateSlider({
+    Name = "Largura da Barra de Vida",
+    Range = {20, 100},
+    Increment = 5,
+    CurrentValue = 35,
+    Callback = function(v) S.MicroWidth = v end
+})
+
+--// ----- ABA OPÇÕES RX -----
+RxTab:CreateSection("Configurações Avançadas do Raio-X")
+RxTab:CreateDropdown({
+    Name = "Modo de Visibilidade (Parede)",
+    Options = {"Ver através (AlwaysOnTop)", "Ocultar atrás (Occluded)"},
+    CurrentOption = "Ver através (AlwaysOnTop)",
+    MultipleOptions = false,
+    Callback = function(Option)
+        S.HlDepthMode = (Option == "Ver através (AlwaysOnTop)") and "AlwaysOnTop" or "Occluded"
+    end,
+})
+RxTab:CreateSlider({
+    Name = "Transparência do Brilho (Fill)",
+    Range = {0, 1},
+    Increment = 0.05,
+    CurrentValue = 0.5,
+    Callback = function(v) S.HlFillTransparency = v end
+})
+RxTab:CreateColorPicker({
+    Name = "Cor do Contorno (Inimigos)",
+    Color = Color3.fromRGB(255, 0, 0),
+    Callback = function(Value) S.HlEnemyColor = Value end
+})
+
+RxTab:CreateSection("Personalização de Mira")
+RxTab:CreateColorPicker({
+    Name = "Cor da Linha de Mira",
+    Color = Color3.fromRGB(0, 255, 255),
+    Callback = function(Value) S.LineColor = Value end
+})
+RxTab:CreateSlider({
+    Name = "Espessura da Linha",
+    Range = {0.5, 5},
+    Increment = 0.5,
+    CurrentValue = 1.5,
+    Callback = function(v) S.LineThickness = v end
+})
+RxTab:CreateColorPicker({
+    Name = "Cor da Distância (Micro-HUD)",
+    Color = Color3.fromRGB(255, 255, 255),
+    Callback = function(Value) S.DistColor = Value end
+})
+RxTab:CreateDropdown({
+    Name = "Forma do Ponto na Cabeça",
+    Options = {"Círculo ●", "Triângulo ▲", "Quadrado ■", "Losango ◆", "Estrela ★"},
+    CurrentOption = "Círculo ●",
+    MultipleOptions = false,
+    Callback = function(Option)
+        local shapeMap = {
+            ["Círculo ●"] = "●",
+            ["Triângulo ▲"] = "▲",
+            ["Quadrado ■"] = "■",
+            ["Losango ◆"] = "◆",
+            ["Estrela ★"] = "★"
+        }
+        S.DotShape = shapeMap[Option] or "●"
+    end
+})
+
+--// ----- ABA ILUMINAÇÃO -----
+UI_Refs.FullBright = LightTab:CreateToggle({
+    Name = "Filtro FullBright Ambiência",
+    CurrentValue = false,
+    Callback = function(v)
+        S.FullBright = v
+        if not v then
+            Lighting.Ambient = OriginalSettings.Ambient
+            Lighting.Brightness = OriginalSettings.Brightness
+            Lighting.ClockTime = OriginalSettings.ClockTime
+            Lighting.FogEnd = OriginalSettings.FogEnd
+            Lighting.OutdoorAmbient = OriginalSettings.OutdoorAmbient
+        end
+    end
+})
+UI_Refs.Clareza = LightTab:CreateToggle({
+    Name = "Clareza Técnico Aprimorada",
+    CurrentValue = false,
+    Callback = function(v) S.ClarezaMod = v end
+})
+LightTab:CreateToggle({
+    Name = "Otimizar: Remover Sombras",
+    CurrentValue = false,
+    Callback = function(v) Lighting.GlobalShadows = not v end
+})
+
+--// =============================================
+--// ABA MOVIMENTO (Fly, Speed, Pulo)
+--// =============================================
+MovimentTab:CreateSection("🕊️ Fly")
+
+local function stopFly()
+    if flyConnection then flyConnection:Disconnect(); flyConnection = nil end
+    if flyVelocity then flyVelocity:Destroy(); flyVelocity = nil end
+    S.FlyEnabled = false
+end
+
+local function startFly()
+    local char = Player.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.PlatformStand = false
+        hum.AutoRotate = true
+    end
+
+    if flyVelocity then flyVelocity:Destroy() end
+    flyVelocity = Instance.new("BodyVelocity")
+    flyVelocity.Name = "FlyVelocity"
+    flyVelocity.MaxForce = Vector3.new(400000, 400000, 400000)
+    flyVelocity.Parent = hrp
+    S.FlyEnabled = true
+
+    if flyConnection then flyConnection:Disconnect() end
+    flyConnection = RunService.RenderStepped:Connect(function()
+        if not S.FlyEnabled then stopFly(); return end
+        local char = Player.Character
+        if not char then return end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hrp or not hum then return end
+        if not flyVelocity then return end
+
+        local speed = S.FlySpeed
+        local targetVel = Vector3.zero
+
+        if S.FlyInfinite then
+            targetVel = Camera.CFrame.LookVector * speed
+        else
+            local moveDir = hum.MoveDirection
+            if moveDir.Magnitude > 0 then
+                local flatLook = Vector3.new(Camera.CFrame.LookVector.X, 0, Camera.CFrame.LookVector.Z)
+                if flatLook.Magnitude > 0 then flatLook = flatLook.Unit end
+                local flatCamCFrame = CFrame.lookAt(Vector3.zero, flatLook)
+                local rawInput = flatCamCFrame:VectorToObjectSpace(moveDir)
+                targetVel = Camera.CFrame:VectorToWorldSpace(rawInput) * speed
+            else
+                targetVel = Vector3.zero
+            end
+        end
+        flyVelocity.Velocity = targetVel
+    end)
+end
+
+UI_Refs.Fly = MovimentTab:CreateToggle({
+    Name = "Ativar Fly",
+    CurrentValue = false,
+    Callback = function(v) if v then startFly() else stopFly() end end
+})
+MovimentTab:CreateToggle({
+    Name = "Modo Infinito (câmera)",
+    CurrentValue = false,
+    Callback = function(v) S.FlyInfinite = v end
+})
+MovimentTab:CreateSlider({
+    Name = "Velocidade do Fly",
+    Range = {1, 500},
+    Increment = 1,
+    CurrentValue = 50,
+    Callback = function(v) S.FlySpeed = v end
+})
+
+MovimentTab:CreateSection("🧱 No-Clip")
+UI_Refs.NoClip = MovimentTab:CreateToggle({
+    Name = "Ativar Matriz No-Clip",
+    CurrentValue = false,
+    Callback = function(v)
+        NoClipAtivo = v
+        if NoClipAtivo then
+            if NoClipConnection then NoClipConnection:Disconnect() end
+            NoClipConnection = RunService.Stepped:Connect(function()
+                local char = Player.Character
+                if char then
+                    for _, part in ipairs(char:GetDescendants()) do
+                        if part:IsA("BasePart") then part.CanCollide = false end
+                    end
+                end
+            end)
+        else
+            if NoClipConnection then
+                NoClipConnection:Disconnect()
+                NoClipConnection = nil
+            end
+            local char = Player.Character
+            if char then
+                for _, part in ipairs(char:GetDescendants()) do
+                    if part:IsA("BasePart") then part.CanCollide = true end
+                end
+            end
+        end
+    end
+})
+
+MovimentTab:CreateSection("⚡ Velocidade de Caminhada")
+UI_Refs.Speed = MovimentTab:CreateToggle({
+    Name = "Ativar Speed Hack",
+    CurrentValue = false,
+    Callback = function(v)
+        S.SpeedEnabled = v
+        local char = Player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.WalkSpeed = v and S.SpeedValue or OriginalWalkSpeed end
+    end
+})
+MovimentTab:CreateSlider({
+    Name = "Velocidade",
+    Range = {16, 200},
+    Increment = 1,
+    CurrentValue = 50,
+    Callback = function(v)
+        S.SpeedValue = v
+        if S.SpeedEnabled then
+            local char = Player.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum then hum.WalkSpeed = v end
+        end
+    end
+})
+
+MovimentTab:CreateSection("🦘 Super Pulo")
+UI_Refs.Jump = MovimentTab:CreateToggle({
+    Name = "Ativar Super Pulo",
+    CurrentValue = false,
+    Callback = function(v)
+        S.JumpEnabled = v
+        local char = Player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.JumpPower = v and S.JumpPower or OriginalJumpPower end
+    end
+})
+MovimentTab:CreateSlider({
+    Name = "Altura do Pulo",
+    Range = {50, 300},
+    Increment = 5,
+    CurrentValue = 100,
+    Callback = function(v)
+        S.JumpPower = v
+        if S.JumpEnabled then
+            local char = Player.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum then hum.JumpPower = v end
+        end
+    end
+})
+
+MovimentTab:CreateSection("🔄 Pulo Infinito")
+MovimentTab:CreateToggle({
+    Name = "Pulo Infinito (pular no ar)",
+    CurrentValue = false,
+    Callback = function(v) S.InfiniteJump = v end
+})
+
+--// =============================================
+--// ABA CONTROLE (GAMEPAD)
+--// =============================================
+PadTab:CreateSection("Mira no Gatilho")
+PadTab:CreateToggle({
+    Name = "L2 / LT = Segurar Mira",
+    CurrentValue = true,
+    Callback = function(v)
+        S.GamepadAim = v
+        FloatingBtn.Visible = (v or S.MiraAtiva)
+    end
+})
+PadTab:CreateSlider({
+    Name = "Suavidade no Controle",
+    Range = {0.1, 1},
+    Increment = 0.05,
+    CurrentValue = 0.45,
+    Callback = function(v) S.GamepadAimSmoothness = v end
+})
+
+PadTab:CreateSection("Comportamento")
+PadTab:CreateToggle({
+    Name = "Capturar Botões (bloqueia no jogo)",
+    CurrentValue = true,
+    Callback = function(v) S.GamepadSink = v end
+})
+PadTab:CreateToggle({
+    Name = "HUD de Atalhos",
+    CurrentValue = true,
+    Callback = function(v) setHud(v) end
+})
+PadTab:CreateButton({
+    Name = "Mostrar Lista de Atalhos",
+    Callback = function() setHud(true) end
+})
+
+--// =============================================
+--// SISTEMA DE TELEPORTE
+--// =============================================
+local tpGui = Instance.new("ScreenGui", CoreGui)
+tpGui.Name = "WarcoreTeleporte"
+tpGui.Enabled = true
+tpGui.ResetOnSpawn = false
+tpGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local function hover(btn, baseColor, hoverColor, textHover)
+    btn.MouseEnter:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = hoverColor, BackgroundTransparency = 0.1}):Play()
+        if textHover then TweenService:Create(btn, TweenInfo.new(0.2), {TextColor3 = textHover}):Play() end
+    end)
+    btn.MouseLeave:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = baseColor, BackgroundTransparency = 0.3}):Play()
+        if textHover then TweenService:Create(btn, TweenInfo.new(0.2), {TextColor3 = Color3.fromRGB(220,230,240)}):Play() end
+    end)
+end
+
+local tpFrame = Instance.new("Frame", tpGui)
+tpFrame.Size = UDim2.new(0, 360, 0, 540)
+tpFrame.Position = UDim2.new(0.5, -180, 0.5, -270)
+tpFrame.BackgroundColor3 = Color3.fromRGB(30, 33, 45)
+tpFrame.BackgroundTransparency = 0.05
+tpFrame.BorderSizePixel = 0
+tpFrame.ClipsDescendants = true
+tpFrame.Visible = false
+tpFrame.ZIndex = 10
+
+local frameCorner = Instance.new("UICorner", tpFrame)
+frameCorner.CornerRadius = UDim.new(0, 18)
+local shadow1 = Instance.new("UIStroke", tpFrame)
+shadow1.Thickness = 6
+shadow1.Color = Color3.fromRGB(0, 0, 0)
+shadow1.Transparency = 0.7
+shadow1.Name = "Shadow1"
+local shadow2 = Instance.new("UIStroke", tpFrame)
+shadow2.Thickness = 2
+shadow2.Color = Color3.fromRGB(0, 0, 0)
+shadow2.Transparency = 0.5
+shadow2.Name = "Shadow2"
+local border = Instance.new("UIStroke", tpFrame)
+border.Thickness = 1
+border.Color = Color3.fromRGB(60, 70, 90)
+border.Transparency = 0.2
+
+local titleBar = Instance.new("Frame", tpFrame)
+titleBar.Size = UDim2.new(1, 0, 0, 42)
+titleBar.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
+titleBar.BorderSizePixel = 0
+local titleCorner = Instance.new("UICorner", titleBar)
+titleCorner.CornerRadius = UDim.new(0, 18)
+local titleFix = Instance.new("Frame", titleBar)
+titleFix.Size = UDim2.new(1, 0, 0, 20)
+titleFix.Position = UDim2.new(0, 0, 0, 22)
+titleFix.BackgroundColor3 = Color3.fromRGB(35, 38, 50)
+titleFix.BorderSizePixel = 0
+
+local icon = Instance.new("ImageLabel", titleBar)
+icon.Size = UDim2.new(0, 26, 0, 26)
+icon.Position = UDim2.new(0, 10, 0, 8)
+icon.BackgroundTransparency = 1
+icon.Image = "rbxassetid://10734951477"
+icon.ImageColor3 = Color3.fromRGB(0, 240, 255)
+icon.ScaleType = Enum.ScaleType.Fit
+
+local titleLabel = Instance.new("TextLabel", titleBar)
+titleLabel.Size = UDim2.new(1, -110, 1, 0)
+titleLabel.Position = UDim2.new(0, 42, 0, 0)
+titleLabel.Text = "Teleporte Rápido"
+titleLabel.TextColor3 = Color3.fromRGB(240, 245, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 18
+titleLabel.BackgroundTransparency = 1
+
+local minimizeBtn = Instance.new("TextButton", titleBar)
+minimizeBtn.Size = UDim2.new(0, 32, 0, 32)
+minimizeBtn.Position = UDim2.new(1, -68, 0, 5)
+minimizeBtn.Text = "─"
+minimizeBtn.TextColor3 = Color3.fromRGB(220, 230, 240)
+minimizeBtn.Font = Enum.Font.GothamBold
+minimizeBtn.TextSize = 20
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(50, 55, 65)
+minimizeBtn.BackgroundTransparency = 0.3
+minimizeBtn.AutoButtonColor = false
+Instance.new("UICorner", minimizeBtn).CornerRadius = UDim.new(0, 10)
+
+local closeBtn = Instance.new("TextButton", titleBar)
+closeBtn.Size = UDim2.new(0, 32, 0, 32)
+closeBtn.Position = UDim2.new(1, -32, 0, 5)
+closeBtn.Text = "✕"
+closeBtn.TextColor3 = Color3.fromRGB(255, 220, 220)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 20
+closeBtn.BackgroundColor3 = Color3.fromRGB(190, 60, 60)
+closeBtn.BackgroundTransparency = 0.2
+closeBtn.AutoButtonColor = false
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 10)
+
+hover(minimizeBtn, Color3.fromRGB(50,55,65), Color3.fromRGB(70,75,85), Color3.fromRGB(255,255,255))
+hover(closeBtn, Color3.fromRGB(190,60,60), Color3.fromRGB(230,80,80), Color3.fromRGB(255,255,255))
+
+local winDragging = false
+local winStart, winFrameStart
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        winDragging = true
+        winStart = input.Position
+        winFrameStart = tpFrame.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then winDragging = false end
+        end)
+    end
+end)
+titleBar.InputChanged:Connect(function(input)
+    if winDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - winStart
+        tpFrame.Position = UDim2.new(winFrameStart.X.Scale, winFrameStart.X.Offset + delta.X, winFrameStart.Y.Scale, winFrameStart.Y.Offset + delta.Y)
+    end
+end)
+
+local posPanel = Instance.new("Frame", tpFrame)
+posPanel.Size = UDim2.new(1, -24, 0, 46)
+posPanel.Position = UDim2.new(0, 12, 0, 52)
+posPanel.BackgroundColor3 = Color3.fromRGB(40, 43, 55)
+posPanel.BorderSizePixel = 0
+Instance.new("UICorner", posPanel).CornerRadius = UDim.new(0, 10)
+local posStroke = Instance.new("UIStroke", posPanel)
+posStroke.Thickness = 1
+posStroke.Color = Color3.fromRGB(0, 240, 255)
+posStroke.Transparency = 0.7
+
+local posLabel = Instance.new("TextLabel", posPanel)
+posLabel.Size = UDim2.new(1, -10, 1, 0)
+posLabel.Position = UDim2.new(0, 5, 0, 0)
+posLabel.BackgroundTransparency = 1
+posLabel.Text = "📍 Posição: --, --, --"
+posLabel.TextColor3 = Color3.fromRGB(240, 245, 255)
+posLabel.Font = Enum.Font.GothamMedium
+posLabel.TextSize = 15
+
+local inputName = Instance.new("TextBox", tpFrame)
+inputName.Size = UDim2.new(1, -24, 0, 48)
+inputName.Position = UDim2.new(0, 12, 0, 110)
+inputName.PlaceholderText = "Nome do Local"
+inputName.PlaceholderColor3 = Color3.fromRGB(180, 190, 210)
+inputName.BackgroundColor3 = Color3.fromRGB(40, 43, 55)
+inputName.TextColor3 = Color3.fromRGB(255, 255, 255)
+inputName.Font = Enum.Font.Gotham
+inputName.TextSize = 16
+inputName.ClearTextOnFocus = false
+Instance.new("UICorner", inputName).CornerRadius = UDim.new(0, 10)
+local inputStroke = Instance.new("UIStroke", inputName)
+inputStroke.Thickness = 1
+inputStroke.Color = Color3.fromRGB(80, 90, 110)
+inputStroke.Transparency = 0.3
+
+local saveBtn = Instance.new("TextButton", tpFrame)
+saveBtn.Size = UDim2.new(1, -24, 0, 48)
+saveBtn.Position = UDim2.new(0, 12, 0, 170)
+saveBtn.Text = "💾 Salvar Local"
+saveBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
+saveBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+saveBtn.Font = Enum.Font.GothamBold
+saveBtn.TextSize = 17
+saveBtn.AutoButtonColor = false
+Instance.new("UICorner", saveBtn).CornerRadius = UDim.new(0, 10)
+local saveStroke = Instance.new("UIStroke", saveBtn)
+saveStroke.Thickness = 1
+saveStroke.Color = Color3.fromRGB(255, 255, 255)
+saveStroke.Transparency = 0.4
+hover(saveBtn, Color3.fromRGB(0,140,255), Color3.fromRGB(0,170,255), Color3.fromRGB(255,255,255))
+
+local container = Instance.new("ScrollingFrame", tpFrame)
+container.Size = UDim2.new(1, -24, 0, 250)
+container.Position = UDim2.new(0, 12, 0, 230)
+container.BackgroundColor3 = Color3.fromRGB(40, 43, 55)
+container.BorderSizePixel = 0
+container.ScrollBarThickness = 5
+container.ScrollBarImageColor3 = Color3.fromRGB(0, 240, 255)
+Instance.new("UICorner", container).CornerRadius = UDim.new(0, 10)
+
+local layout = Instance.new("UIListLayout", container)
+layout.Padding = UDim.new(0, 8)
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local clearBtn = Instance.new("TextButton", tpFrame)
+clearBtn.Size = UDim2.new(1, -24, 0, 46)
+clearBtn.Position = UDim2.new(0, 12, 0, 492)
+clearBtn.Text = "🗑 Limpar Tudo (meus locais)"
+clearBtn.BackgroundColor3 = Color3.fromRGB(170, 50, 50)
+clearBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+clearBtn.Font = Enum.Font.GothamBold
+clearBtn.TextSize = 15
+clearBtn.AutoButtonColor = false
+Instance.new("UICorner", clearBtn).CornerRadius = UDim.new(0, 10)
+local clearStroke = Instance.new("UIStroke", clearBtn)
+clearStroke.Thickness = 1
+clearStroke.Color = Color3.fromRGB(255, 255, 255)
+clearStroke.Transparency = 0.4
+hover(clearBtn, Color3.fromRGB(170,50,50), Color3.fromRGB(210,70,70), Color3.fromRGB(255,255,255))
+
+local FixedLocations = {
+    {name = "👑 Bandeira de Captura", x = -463.30, y = 261.15, z = -1013.22},
+    {name = "👑 Local do Barril", x = 1706.69, y = 120.95, z = 3773.69}
+}
+local savedLocations = {}
+
+local function refreshContainer()
+    for _, child in ipairs(container:GetChildren()) do
+        if not child:IsA("UIListLayout") then child:Destroy() end
+    end
+
+    for i, loc in ipairs(FixedLocations) do
+        local btn = Instance.new("TextButton", container)
+        btn.Name = "Fixed_" .. loc.name
+        btn.Size = UDim2.new(1, -10, 0, 44)
+        btn.Text = loc.name .. "\n" .. string.format("%.1f, %.1f, %.1f", loc.x, loc.y, loc.z)
+        btn.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
+        btn.TextColor3 = Color3.fromRGB(30, 30, 30)
+        btn.Font = Enum.Font.GothamBold
+        btn.TextSize = 14
+        btn.LayoutOrder = i
+        btn.AutoButtonColor = false
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+        hover(btn, Color3.fromRGB(255, 200, 0), Color3.fromRGB(255, 220, 50))
+        btn.MouseButton1Click:Connect(function()
+            local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+            if root then
+                root.CFrame = CFrame.new(loc.x, loc.y, loc.z)
+                Rayfield:Notify({Title = "✅ Teleportado", Content = "Você foi para: " .. loc.name, Duration = 2, Image = 4483362458})
+            end
+        end)
+    end
+
+    for i, loc in ipairs(savedLocations) do
+        local itemFrame = Instance.new("Frame", container)
+        itemFrame.Name = "User_" .. loc.name
+        itemFrame.Size = UDim2.new(1, -10, 0, 44)
+        itemFrame.BackgroundTransparency = 1
+        itemFrame.LayoutOrder = 100 + i
+
+        local itemLayout = Instance.new("UIListLayout", itemFrame)
+        itemLayout.FillDirection = Enum.FillDirection.Horizontal
+        itemLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+        itemLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+        itemLayout.Padding = UDim.new(0, 4)
+
+        local btn = Instance.new("TextButton", itemFrame)
+        btn.Size = UDim2.new(1, -30, 1, 0)
+        btn.Text = loc.name .. "\n" .. string.format("%.1f, %.1f, %.1f", loc.x, loc.y, loc.z)
+        btn.BackgroundColor3 = Color3.fromRGB(50, 55, 70)
+        btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 14
+        btn.AutoButtonColor = false
+        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+        hover(btn, Color3.fromRGB(50,55,70), Color3.fromRGB(70,75,90))
+        btn.MouseButton1Click:Connect(function()
+            local root = Player.Character and Player.Character:FindFirstChild("HumanoidRootPart")
+            if root then
+                root.CFrame = CFrame.new(loc.x, loc.y, loc.z)
+                Rayfield:Notify({Title = "✅ Teleportado", Content = "Você foi para: " .. loc.name, Duration = 2, Image = 4483362458})
+            end
+        end)
+
+        local delBtn = Instance.new("TextButton", itemFrame)
+        delBtn.Size = UDim2.new(0, 24, 0, 24)
+        delBtn.Text = "✕"
+        delBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+        delBtn.Font = Enum.Font.GothamBold
+        delBtn.TextSize = 14
+        delBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+        delBtn.AutoButtonColor = false
+        Instance.new("UICorner", delBtn).CornerRadius = UDim.new(0, 6)
+        hover(delBtn, Color3.fromRGB(200,60,60), Color3.fromRGB(240,80,80), Color3.fromRGB(255,255,255))
+
+        local index = i
+        delBtn.MouseButton1Click:Connect(function()
+            table.remove(savedLocations, index)
+            refreshContainer()
+            Rayfield:Notify({Title = "🗑️ Removido", Content = loc.name .. " foi deletado.", Duration = 2, Image = 4483362458})
+        end)
+    end
+    container.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 20)
+end
+
+saveBtn.MouseButton1Click:Connect(function()
+    if inputName.Text == "" then
+        Rayfield:Notify({Title = "⚠️ Erro", Content = "Digite um nome para o local!", Duration = 2, Image = 4483362458})
+        return
+    end
+    local char = Player.Character
+    if not char or not char:FindFirstChild("HumanoidRootPart") then return end
+    local pos = char.HumanoidRootPart.Position
+    local x, y, z = math.floor(pos.X * 100) / 100, math.floor(pos.Y * 100) / 100, math.floor(pos.Z * 100) / 100
+    table.insert(savedLocations, {name = inputName.Text, x = x, y = y, z = z})
+    inputName.Text = ""
+    refreshContainer()
+    Rayfield:Notify({Title = "💾 Salvo", Content = "Local salvo com sucesso!", Duration = 2, Image = 4483362458})
+end)
+
+clearBtn.MouseButton1Click:Connect(function()
+    if #savedLocations == 0 then
+        Rayfield:Notify({Title = "⚠️ Aviso", Content = "Nenhum local do usuário para limpar.", Duration = 2, Image = 4483362458})
+        return
+    end
+    savedLocations = {}
+    refreshContainer()
+    Rayfield:Notify({Title = "🗑️ Limpo", Content = "Todos os seus locais foram removidos.", Duration = 2, Image = 4483362458})
+end)
+
+local function toggleMenu(show)
+    if show then
+        tpFrame.Visible = true
+        tpFrame.Size = UDim2.new(0, 0, 0, 540)
+        tpFrame.BackgroundTransparency = 1
+        TweenService:Create(tpFrame, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, 360, 0, 540),
+            BackgroundTransparency = 0.05
+        }):Play()
+    else
+        local tween = TweenService:Create(tpFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            Size = UDim2.new(0, 0, 0, 540),
+            BackgroundTransparency = 1
+        })
+        tween:Play()
+        tween.Completed:Connect(function() tpFrame.Visible = false end)
+    end
+end
+
+local function animateBtn(btn, visible)
+    if visible then
+        btn.Visible = true
+        btn.Size = UDim2.new(0, 0, 0, 0)
+        btn.BackgroundTransparency = 1
+        TweenService:Create(btn, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, 58, 0, 58),
+            BackgroundTransparency = 0.1,
+            TextSize = 30
+        }):Play()
+    else
+        local tween = TweenService:Create(btn, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            Size = UDim2.new(0, 0, 0, 0),
+            BackgroundTransparency = 1
+        })
+        tween:Play()
+        tween.Completed:Connect(function() btn.Visible = false end)
+    end
+end
+
+local TpFloatingBtn = Instance.new("TextButton", tpGui)
+TpFloatingBtn.Size = UDim2.new(0, 58, 0, 58)
+TpFloatingBtn.Position = UDim2.new(0.8, 0, 0.7, 0)
+TpFloatingBtn.BackgroundColor3 = Color3.fromRGB(11, 13, 23)
+TpFloatingBtn.BackgroundTransparency = 0.1
+TpFloatingBtn.Text = "📍"
+TpFloatingBtn.TextColor3 = Color3.fromRGB(0, 240, 255)
+TpFloatingBtn.Font = Enum.Font.GothamBold
+TpFloatingBtn.TextSize = 30
+TpFloatingBtn.AutoButtonColor = false
+TpFloatingBtn.Visible = false
+TpFloatingBtn.Active = true
+TpFloatingBtn.ZIndex = 10
+
+Instance.new("UICorner", TpFloatingBtn).CornerRadius = UDim.new(0, 22)
+local floatShadow = Instance.new("UIStroke", TpFloatingBtn)
+floatShadow.Thickness = 3
+floatShadow.Color = Color3.fromRGB(0, 0, 0)
+floatShadow.Transparency = 0.5
+local floatStroke = Instance.new("UIStroke", TpFloatingBtn)
+floatStroke.Thickness = 1.5
+floatStroke.Color = Color3.fromRGB(0, 240, 255)
+floatStroke.Transparency = 0.6
+
+local isDragging = false
+local dragStartPos = nil
+local btnStartPos = nil
+local hasMoved = false
+local lastDragTime = 0
+local dragThreshold = 10
+local clickThreshold = 0.25
+
+TpFloatingBtn.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        isDragging = true
+        hasMoved = false
+        dragStartPos = input.Position
+        btnStartPos = TpFloatingBtn.Position
+        lastDragTime = tick()
+        local curSize = TpFloatingBtn.Size.X.Offset
+        TweenService:Create(TpFloatingBtn, TweenInfo.new(0.1), {
+            Size = UDim2.new(0, curSize + 8, 0, curSize + 8),
+            BackgroundTransparency = 0.2
+        }):Play()
+    end
+end)
+
+TpFloatingBtn.InputChanged:Connect(function(input)
+    if isDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStartPos
+        local distance = math.sqrt(delta.X * delta.X + delta.Y * delta.Y)
+        if distance > dragThreshold then hasMoved = true end
+        if hasMoved then
+            TpFloatingBtn.Position = UDim2.new(
+                btnStartPos.X.Scale, btnStartPos.X.Offset + delta.X,
+                btnStartPos.Y.Scale, btnStartPos.Y.Offset + delta.Y
+            )
+        end
+    end
+end)
+
+TpFloatingBtn.InputEnded:Connect(function(input)
+    if isDragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+        local elapsedTime = tick() - lastDragTime
+        TweenService:Create(TpFloatingBtn, TweenInfo.new(0.1), {
+            Size = UDim2.new(0, 58, 0, 58),
+            BackgroundTransparency = 0.1
+        }):Play()
+        if not hasMoved and elapsedTime < clickThreshold then
+            isTeleportOpen = not isTeleportOpen
+            toggleMenu(isTeleportOpen)
+        elseif hasMoved then
+            local screenSize = tpGui.AbsoluteSize
+            local btnSize = TpFloatingBtn.Size.X.Offset
+            local delta = input.Position - dragStartPos
+            local newX = math.max(5, math.min(btnStartPos.X.Offset + delta.X, screenSize.X - btnSize - 5))
+            local newY = math.max(5, math.min(btnStartPos.Y.Offset + delta.Y, screenSize.Y - btnSize - 5))
+            TweenService:Create(TpFloatingBtn, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Position = UDim2.new(0, newX, 0, newY)
+            }):Play()
+        end
+        isDragging = false
+        hasMoved = false
+    end
+end)
+
+minimizeBtn.MouseButton1Click:Connect(function()
+    isTeleportOpen = false
+    toggleMenu(false)
+end)
+closeBtn.MouseButton1Click:Connect(function()
+    isTeleportOpen = false
+    toggleMenu(false)
+end)
+
+TeleportTab:CreateToggle({
+    Name = "Ativar Sistema de Teleporte",
+    CurrentValue = false,
+    Callback = function(value)
+        if value then
+            animateBtn(TpFloatingBtn, true)
+        else
+            animateBtn(TpFloatingBtn, false)
+            if isTeleportOpen then
+                isTeleportOpen = false
+                toggleMenu(false)
+            end
+        end
+    end
+})
+
+RunService.RenderStepped:Connect(function()
+    if tpFrame.Visible and Player.Character and Player.Character:FindFirstChild("HumanoidRootPart") then
+        local p = Player.Character.HumanoidRootPart.Position
+        posLabel.Text = string.format("📍 Posição: %.1f, %.1f, %.1f", p.X, p.Y, p.Z)
+    end
+end)
+refreshContainer()
+
+--// =============================================
+--// ABA MONITOR
+--// =============================================
+StatusTab:CreateToggle({
+    Name = "Monitorar Taxa de FPS",
+    CurrentValue = false,
+    Callback = function(v) S.ShowFPS = v; fpsF.Visible = v end
+})
+StatusTab:CreateToggle({
+    Name = "Contador Ativo de Players",
+    CurrentValue = false,
+    Callback = function(v) S.ShowPlayers = v; countF.Visible = v end
+})
+
+--// =============================================
+--// SISTEMA DE LINHA DE MIRA (DRAWING 2D)
+--// =============================================
+local Lines = {}
+
+local function createTracer(player)
+    if player == Player then return end
+    if Lines[player] then return end
+
+    local line = Drawing.new("Line")
+    line.Visible = false
+    line.Color = S.LineColor
+    line.Thickness = S.LineThickness
+    line.Transparency = 1
+
+    Lines[player] = line
+
+    player.AncestryChanged:Connect(function()
+        if not player.Parent then
+            if Lines[player] then
+                Lines[player]:Remove()
+                Lines[player] = nil
+            end
+        end
+    end)
+end
+
+for _, p in ipairs(Players:GetPlayers()) do
+    createTracer(p)
+end
+
+Players.PlayerAdded:Connect(function(p)
+    createTracer(p)
+end)
+
+Players.PlayerRemoving:Connect(function(p)
+    if Lines[p] then
+        Lines[p]:Remove()
+        Lines[p] = nil
+    end
+end)
+
+local function updateLines()
+    local lineEnabled = S.LineEnabled
+    local lineColor = S.LineColor
+    local lineThickness = S.LineThickness
+
+    if not Player.Character or not Player.Character:FindFirstChild("HumanoidRootPart") then
+        for _, line in pairs(Lines) do
+            line.Visible = false
+        end
+        return
+    end
+
+    local myPos = Camera:WorldToViewportPoint(Player.Character.HumanoidRootPart.Position)
+    local myScreenPos = Vector2.new(myPos.X, myPos.Y)
+
+    for player, line in pairs(Lines) do
+        if lineEnabled and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            local rootPart = player.Character.HumanoidRootPart
+            local enemyPos, onScreen = Camera:WorldToViewportPoint(rootPart.Position)
+
+            if onScreen and enemyPos.Z > 0 then
+                line.Color = lineColor
+                line.Thickness = lineThickness
+                line.From = myScreenPos
+                line.To = Vector2.new(enemyPos.X, enemyPos.Y)
+                line.Visible = true
+            else
+                line.Visible = false
+            end
+        else
+            line.Visible = false
+        end
+    end
+end
+
+--// =============================================
+--// NÚCLEO DO GAMEPAD
+--// =============================================
+local function sink()
+    return S.GamepadSink and Enum.ContextActionResult.Sink or Enum.ContextActionResult.Pass
+end
+
+local function toggleMenuGui()
+    if not RayfieldGui then
+        RayfieldGui = CoreGui:FindFirstChild("Rayfield") or Player.PlayerGui:FindFirstChild("Rayfield")
+    end
+    if RayfieldGui then
+        RayfieldGui.Enabled = not RayfieldGui.Enabled
+    else
+        Rayfield:Notify({Title = "⚠️ Aviso", Content = "Janela não localizada, use o ícone do Rayfield.", Duration = 2, Image = 4483362458})
+    end
+end
+
+local function setAll(state)
+    for _, key in ipairs({"HighlightEnabled","DotEnabled","LineEnabled","MicroHpEnabled","MicroDistEnabled","FullBright","ClarezaMod"}) do
+        S[key] = state
+    end
+    local map = {
+        Highlight = "HighlightEnabled",
+        Dot = "DotEnabled",
+        Line = "LineEnabled",
+        Hud = "MicroHpEnabled",
+        HudDist = "MicroDistEnabled",
+        FullBright = "FullBright",
+        Clareza = "ClarezaMod",
+    }
+    for refName in pairs(map) do
+        local obj = UI_Refs[refName]
+        if obj then pcall(function() obj:Set(state) end) end
+    end
+    Rayfield:Notify({
+        Title = state and "🔛 TUDO LIGADO" or "🔕 TUDO DESLIGADO",
+        Content = state and "Raio-X, ponto, linha, HUD e luz ativados." or "Todos os módulos visuais desligados.",
+        Duration = 2,
+        Image = 4483362458
+    })
+end
+
+local function cycleMicro()
+    local mode = 0
+    if S.MicroHpEnabled and S.MicroDistEnabled then mode = 3
+    elseif S.MicroDistEnabled then mode = 2
+    elseif S.MicroHpEnabled then mode = 1 end
+
+    mode = (mode + 1) % 4
+    local hp, dist = (mode == 1 or mode == 3), (mode == 2 or mode == 3)
+    pcall(function() UI_Refs.Hud:Set(hp) end)
+    pcall(function() UI_Refs.HudDist:Set(dist) end)
+    Rayfield:Notify({
+        Title = "🎯 Micro-HUD",
+        Content = mode == 0 and "Desligado" or (mode == 1 and "Só vida" or (mode == 2 and "Só distância" or "Vida + distância")),
+        Duration = 1.5,
+        Image = 4483362458
+    })
+end
+
+ContextActionService:BindAction("WC_Menu", function()
+    toggleMenuGui()
+    return sink()
+end, false, Enum.KeyCode.ButtonY)
+
+ContextActionService:BindAction("WC_RX", function()
+    pcall(function() UI_Refs.Highlight:Set(not S.HighlightEnabled) end)
+    return sink()
+end, false, Enum.KeyCode.ButtonX)
+
+ContextActionService:BindAction("WC_Fly", function()
+    if S.FlyEnabled then
+        pcall(function() UI_Refs.Fly:Set(false) end)
+    else
+        pcall(function() UI_Refs.Fly:Set(true) end)
+    end
+    return sink()
+end, false, Enum.KeyCode.ButtonB)
+
+ContextActionService:BindAction("WC_Dot", function()
+    pcall(function() UI_Refs.Dot:Set(not S.DotEnabled) end)
+    return sink()
+end, false, Enum.KeyCode.DPadUp)
+
+ContextActionService:BindAction("WC_Line", function()
+    pcall(function() UI_Refs.Line:Set(not S.LineEnabled) end)
+    return sink()
+end, false, Enum.KeyCode.DPadDown)
+
+ContextActionService:BindAction("WC_Micro", function()
+    cycleMicro()
+    return sink()
+end, false, Enum.KeyCode.DPadLeft)
+
+ContextActionService:BindAction("WC_All", function()
+    local any = S.HighlightEnabled or S.DotEnabled or S.LineEnabled or S.MicroHpEnabled or S.MicroDistEnabled
+    setAll(not any)
+    return sink()
+end, false, Enum.KeyCode.DPadRight)
+
+ContextActionService:BindAction("WC_NoClip", function()
+    pcall(function() UI_Refs.NoClip:Set(not NoClipAtivo) end)
+    return sink()
+end, false, Enum.KeyCode.ButtonL3)
+
+ContextActionService:BindAction("WC_Bright", function()
+    pcall(function() UI_Refs.FullBright:Set(not S.FullBright) end)
+    return sink()
+end, false, Enum.KeyCode.ButtonR3)
+
+ContextActionService:BindAction("WC_Speed", function()
+    pcall(function() UI_Refs.Speed:Set(not S.SpeedEnabled) end)
+    return sink()
+end, false, Enum.KeyCode.ButtonL1)
+
+ContextActionService:BindAction("WC_Tp", function()
+    if not TpFloatingBtn.Visible then
+        animateBtn(TpFloatingBtn, true)
+        isTeleportOpen = true
+        toggleMenu(true)
+    else
+        isTeleportOpen = not isTeleportOpen
+        toggleMenu(isTeleportOpen)
+    end
+    return sink()
+end, false, Enum.KeyCode.ButtonStart)
+
+ContextActionService:BindAction("WC_Hud", function()
+    setHud(not S.HudVisible)
+    return sink()
+end, false, Enum.KeyCode.ButtonSelect)
+
+-- Detecção de controle
+local function updateGamepadState()
+    local pads = UserInputService:GetConnectedGamepads()
+    if #pads > 0 then
+        if S.HudVisible then CtrlHud.Visible = true end
+        FloatingBtn.Visible = (S.GamepadAim or S.MiraAtiva)
+    else
+        CtrlHud.Visible = false
+    end
+end
+UserInputService.GamepadConnected:Connect(function()
+    updateGamepadState()
+    Rayfield:Notify({Title = "🎮 Controle Detectado", Content = "L2 = mira · Y = menu · Select = atalhos", Duration = 4, Image = 4483362458})
+end)
+UserInputService.GamepadDisconnected:Connect(updateGamepadState)
+updateGamepadState()
+
+--// =============================================
+--// LOOP PRINCIPAL
+--// =============================================
+RunService.RenderStepped:Connect(function(dt)
+    -- Leitura do L2 (não bloqueia o jogo)
+    aimL2Held = false
+    if S.GamepadAim then
+        aimL2Held = UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonL2)
+        if aimL2Held then
+            FloatingBtn.Visible = true
+            UpdateBtnVisual(true)
+        elseif not S.MiraAtiva then
+            UpdateBtnVisual(false)
+        end
+    end
+
+    -- Pulo infinito (teclado + controle)
+    if S.InfiniteJump then
+        local char = Player.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            local jumpHeld = UserInputService:IsKeyDown(Enum.KeyCode.Space)
+                or UserInputService:IsGamepadButtonDown(Enum.UserInputType.Gamepad1, Enum.KeyCode.ButtonA)
+            if hum and jumpHeld and hum:GetState() == Enum.HumanoidStateType.Freefall then
+                hum:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end
+
+    if S.ShowFPS then
+        fpsL.Text = " ⚡ FPS: " .. math.floor(1 / dt)
+    end
+    if S.ShowPlayers then
+        countL.Text = " 👥 Players: " .. #Players:GetPlayers()
+    end
+
+    updateLines()
+
+    -- Mira assistida (mouse ou L2 segurado)
+    if S.MiraAtiva or aimL2Held then
+        local target = getTarget()
+        if target then
+            local smooth = aimL2Held and S.GamepadAimSmoothness or S.Smoothness
+            local goal = CFrame.new(Camera.CFrame.Position, target.Position)
+            Camera.CFrame = Camera.CFrame:Lerp(goal, smooth * math.clamp(60 * dt, 0, 1))
+        end
+    end
+
+    if S.FullBright then
+        Lighting.Ambient = Color3.fromRGB(178, 178, 178)
+        Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
+        Lighting.ClockTime = 14
+    end
+    if S.ClarezaMod then
+        Lighting.Brightness = 3
+        Lighting.ExposureCompensation = 0.5
+    else
+        if not S.FullBright then
+            Lighting.Brightness = OriginalSettings.Brightness
+            Lighting.ExposureCompensation = OriginalSettings.Exposure
+        end
+    end
+
+    -- Raio-X, pontos e micro-HUD
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= Player and p.Character then
+            local char = p.Character
+            local head = char:FindFirstChild("Head")
+            if head then
+                local isTeam = (p.Team == Player.Team and Player.Team ~= nil)
+                local statusColor = isTeam and Color3.fromRGB(0, 255, 0) or S.HlEnemyColor
+
+                local hl = char:FindFirstChild("System_HL")
+                if not hl then
+                    hl = Instance.new("Highlight")
+                    hl.Name = "System_HL"
+                    hl.Parent = char
+                end
+                hl.Enabled = S.HighlightEnabled
+                hl.FillColor = statusColor
+                hl.OutlineColor = statusColor
+                hl.FillTransparency = S.HlFillTransparency
+                hl.OutlineTransparency = 0
+                hl.Adornee = char
+                pcall(function() hl.DepthMode = getDepthMode() end)
+
+                local behind = IsBehindWall(head)
+                local dotColor = isTeam and Color3.fromRGB(0, 255, 0) or (behind and Color3.fromRGB(255, 140, 0) or Color3.fromRGB(255, 0, 0))
+                local dot = head:FindFirstChild("System_Dot")
+                if not dot then
+                    local bill = Instance.new("BillboardGui", head)
+                    bill.Name = "System_Dot"
+                    bill.Size = UDim2.new(0, 24, 0, 24)
+                    bill.AlwaysOnTop = true
+                    bill.ExtentsOffset = Vector3.new(0, 1.5, 0)
+                    local label = Instance.new("TextLabel", bill)
+                    label.Size = UDim2.new(1,0,1,0)
+                    label.BackgroundTransparency = 1
+                    label.Font = Enum.Font.GothamBold
+                    label.TextSize = 18
+                    label.TextColor3 = dotColor
+                    label.Text = S.DotShape
+                    label.TextStrokeTransparency = 0.3
+                    label.TextStrokeColor3 = Color3.fromRGB(0,0,0)
+                    label.TextXAlignment = Enum.TextXAlignment.Center
+                    label.TextYAlignment = Enum.TextYAlignment.Center
+                    dot = bill
+                end
+                dot.Enabled = S.DotEnabled
+                local label = dot:FindFirstChildOfClass("TextLabel")
+                if label then
+                    label.TextColor3 = dotColor
+                    label.Text = S.DotShape
+                    local shape = S.DotShape
+                    if shape == "●" then label.TextSize = 18
+                    elseif shape == "▲" then label.TextSize = 20
+                    elseif shape == "■" then label.TextSize = 18
+                    elseif shape == "◆" then label.TextSize = 20
+                    elseif shape == "★" then label.TextSize = 20
+                    end
+                end
+            end
+
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            local root = char:FindFirstChild("HumanoidRootPart")
+            if hum and root then
+                local hud = root:FindFirstChild("Aguia_MicroHUD")
+                if (S.MicroHpEnabled or S.MicroDistEnabled) and hum.Health > 0 then
+                    local currentHud = CreateMicroDisplay(char, p.Name)
+                    if currentHud then
+                        local isTeam = (p.Team == Player.Team and Player.Team ~= nil)
+                        local teamColor = isTeam and Color3.fromRGB(0, 255, 120) or Color3.fromRGB(255, 50, 50)
+
+                        if S.MicroHpEnabled then
+                            local healthRatio = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+                            currentHud.BackgroundBar.MainBar.Size = UDim2.new(healthRatio, 0, 1, 0)
+                            currentHud.BackgroundBar.MainBar.BackgroundColor3 = teamColor
+                            currentHud.BackgroundBar.Visible = true
+                        else
+                            currentHud.BackgroundBar.Visible = false
+                        end
+
+                        if S.MicroDistEnabled then
+                            local distance = math.floor(Player:DistanceFromCharacter(root.Position))
+                            currentHud.DistLabel.Text = string.format("%s %dm", p.Name, distance)
+                            currentHud.DistLabel.TextColor3 = S.DistColor
+                            currentHud.DistLabel.Visible = true
+                        else
+                            currentHud.DistLabel.Visible = false
+                        end
+                        currentHud.Enabled = true
+                    end
+                else
+                    if hud then hud.Enabled = false end
+                end
+            end
+        end
+    end
+end)
+
+RunService.Heartbeat:Connect(function()
+    local char = Player.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    if S.SpeedEnabled then
+        if hum.WalkSpeed ~= S.SpeedValue then hum.WalkSpeed = S.SpeedValue end
+    else
+        if hum.WalkSpeed ~= OriginalWalkSpeed then hum.WalkSpeed = OriginalWalkSpeed end
+    end
+
+    if S.JumpEnabled then
+        if hum.JumpPower ~= S.JumpPower then hum.JumpPower = S.JumpPower end
+    else
+        if hum.JumpPower ~= OriginalJumpPower then hum.JumpPower = OriginalJumpPower end
+    end
+end)
+
+Player.CharacterAdded:Connect(function(char)
+    task.wait(0.6)
+    local hum = char:WaitForChild("Humanoid", 5)
+    if hum then
+        OriginalWalkSpeed = hum.WalkSpeed
+        OriginalJumpPower = hum.JumpPower
+    end
+    if NoClipAtivo then
+        if NoClipConnection then NoClipConnection:Disconnect() end
+        NoClipConnection = RunService.Stepped:Connect(function()
+            local chr = Player.Character
+            if chr then
+                for _, part in ipairs(chr:GetDescendants()) do
+                    if part:IsA("BasePart") then part.CanCollide = false end
+                end
+            end
+        end)
+    end
+    if S.FlyEnabled then startFly() end
+end)
+
+Rayfield:Notify({
+    Title = "👑 WARCORE v1.3.0 · CONTROLLER",
+    Content = "L2 segura a mira · Y abre o menu · D-Pad → liga tudo",
+    Duration = 6,
+    Image = 4483362458
+})
